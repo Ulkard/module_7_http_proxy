@@ -1,7 +1,5 @@
-#include "headers.h"
+#include "headers_parser.h"
 #include "server.h"
-
-constexpr std::string_view delimiter = "\r\n\r\n";
 
 int main(int argc, char *argv[]) {
     try {

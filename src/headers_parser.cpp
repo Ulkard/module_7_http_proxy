@@ -1,5 +1,6 @@
 #include "headers_parser.h"
 
+#include <cstddef>
 #include <ranges>
 #include <sstream>
 #include <string_view>
@@ -16,67 +17,49 @@ HttpRequest::HttpRequest(const std::string &request_data) {
     if (std::getline(stream, line)) {
         std::istringstream request_line(line);
         request_line >> method >> url >> version;
-        // Remove CR if present
-        if (!version.empty() && version.back() == '\r') {
-            version.pop_back();
-        }
     }
 
-    // Store headers part for parsing with our new functions
-    size_t headers_end = request_data.find("\r\n\r\n");
+    size_t headers_end = request_data.find(delimiter);
     if (headers_end != std::string::npos) {
         headers = request_data.substr(0, headers_end + 2);  // Include the CRLF before empty line
-        body = request_data.substr(headers_end + 4);        // Skip \r\n\r\n
+        body = request_data.substr(headers_end + delimiter.size());
     } else {
         headers = request_data;
     }
 }
 
 std::pair<std::string, std::string> HttpRequest::get_target_host_port() const {
-    return findHostPort(headers + "\r\n\r\n");
+    return findHostPort(headers + std::string(delimiter));
 }
 
+constexpr auto trimView(std::string_view str) {
+    auto start = std::ranges::find_if_not(str, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
+    auto end = std::ranges::find_if_not(std::string_view(str).rbegin(), std::string_view(str).rend(), [](char c) {
+                   return c == ' ' || c == '\t' || c == '\r';
+               }).base();
+    return (start < end) ? std::string_view(start, end - start) : std::string_view{};
+};
+
 void iterHeaders(std::string_view req, Callback &&callback) {
-    size_t start = req.find("\r\n");
-    if (start == std::string_view::npos)
-        return;
+    // Split by lines and skip the request/status line
+    auto lines = req | std::views::split("\r\n"sv) |
+                 std::views::transform([](auto &&range) { return std::string_view(range.begin(), range.end()); }) |
+                 std::views::drop(1);  // Skip request/status line
 
-    start += 2;  // Skip first CRLF (after request/status line)
-
-    while (start < req.size()) {
-        size_t end = req.find("\r\n", start);
-        if (end == std::string_view::npos)
+    for (auto line : lines) {
+        if (line.empty())
             break;
 
-        // Empty line indicates end of headers
-        if (end == start)
-            break;
+        auto colon_pos = line.find(':');
+        if (colon_pos == std::string_view::npos)
+            continue;
 
-        std::string_view line = req.substr(start, end - start);
+        auto key = trimView(line.substr(0, colon_pos));
+        auto value = trimView(line.substr(colon_pos + 1));
 
-        // Find colon separator
-        size_t colon_pos = line.find(':');
-        if (colon_pos != std::string_view::npos) {
-            std::string_view key = line.substr(0, colon_pos);
-            std::string_view value = line.substr(colon_pos + 1);
-
-            // Trim whitespace
-            while (!key.empty() && (key.front() == ' ' || key.front() == '\t'))
-                key.remove_prefix(1);
-            while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
-                key.remove_suffix(1);
-
-            while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
-                value.remove_prefix(1);
-            while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r'))
-                value.remove_suffix(1);
-
-            if (!key.empty()) {
-                callback(key, value);
-            }
+        if (!key.empty()) {
+            callback(key, value);
         }
-
-        start = end + 2;  // Move to next line after CRLF
     }
 }
 
@@ -86,15 +69,16 @@ std::pair<std::string, std::string> findHostPort(std::string_view req) {
 
     iterHeaders(req, [&](std::string_view key, std::string_view value) {
         if (key == "Host") {
-            std::string host_value(value);
+            auto host_value = std::string(value);
+            auto parts = host_value | std::views::split(':') |
+                         std::views::transform([](auto &&range) { return std::string(range.begin(), range.end()); }) |
+                         std::ranges::to<std::vector<std::string>>();
 
-            // Split host and port
-            size_t colon_pos = host_value.find(':');
-            if (colon_pos != std::string::npos) {
-                host = host_value.substr(0, colon_pos);
-                port = host_value.substr(colon_pos + 1);
-            } else {
-                host = host_value;
+            if (parts.size() >= 2) {
+                host = parts[0];
+                port = parts[1];
+            } else if (!parts.empty()) {
+                host = parts[0];
             }
         }
     });
@@ -102,15 +86,16 @@ std::pair<std::string, std::string> findHostPort(std::string_view req) {
     return {host, port};
 }
 
-std::optional<size_t> findContentLength(std::string_view rsp) {
+std::optional<size_t> findContentLength(std::string_view rep) {
     std::optional<size_t> content_length;
 
-    iterHeaders(rsp, [&](std::string_view key, std::string_view value) {
+    iterHeaders(rep, [&](std::string_view key, std::string_view value) {
         if (key == "Content-Length") {
-            try {
-                content_length = std::stoul(std::string(value));
-            } catch (const std::exception &) {
-                // Ignore parsing errors, return empty optional
+            size_t result;
+            auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), result);
+
+            if (ec == std::errc{}) {
+                content_length = result;
             }
         }
     });
