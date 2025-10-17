@@ -1,11 +1,11 @@
 #include "headers_parser.h"
 #include "server.h"
+#include <print>
 
 int main(int argc, char *argv[]) {
     try {
         if (argc != 2) {
-            std::cerr << "Usage: proxy_server";
-            std::cerr << " <listen_port>\n";
+            std::println(std::cerr, "Usage: proxy_server\n <listen_port>\n");
             return 1;
         }
         ba::io_context io_context(1);
@@ -13,6 +13,8 @@ int main(int argc, char *argv[]) {
         io_context.run();
 
     } catch (const std::exception &e) {
-        std::cerr << "Exception: " << e.what() << std::endl;
+        std::println(std::cerr, "Exception: {}", e.what());
     }
+
+    return 0;
 }

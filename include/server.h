@@ -6,17 +6,19 @@
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <print>
 #include <string_view>
+#include <thread>
 
 #include "headers_parser.h"
 
 namespace ba = boost::asio;
 
 // Forward request to target server and relay response back to client
-ba::awaitable<void> forward_request(std::shared_ptr<ba::ip::tcp::socket> client_socket, const HttpRequest &request) {
+ba::awaitable<void> forwardRequest(std::shared_ptr<ba::ip::tcp::socket> client_socket, const HttpRequest &request) {
     try {
         auto [host, port] = request.get_target_host_port();
 
@@ -47,7 +49,6 @@ ba::awaitable<void> forward_request(std::shared_ptr<ba::ip::tcp::socket> client_
         });
         request_stream << "\r\n";
         request_stream << request.body;
-
         std::string full_request = request_stream.str();
 
         // Send request to target server
@@ -64,16 +65,7 @@ ba::awaitable<void> forward_request(std::shared_ptr<ba::ip::tcp::socket> client_
         }
 
     } catch (const std::exception &e) {
-        std::cout << "Forwarding exception: " << e.what() << std::endl;
-
-        // Send error response to client
-        std::string error_response = "HTTP/1.1 502 Bad Gateway\r\n"
-                                     "Content-Type: text/plain\r\n"
-                                     "Connection: close\r\n"
-                                     "\r\n"
-                                     "502 Bad Gateway - Proxy unable to connect to target server";
-
-        // co_await ba::async_write(*client_socket, ba::buffer(error_response), ba::use_awaitable);
+        std::println(stderr, "forward_request failed: {}", e.what());
     }
 }
 
@@ -91,7 +83,6 @@ ba::awaitable<void> session(std::shared_ptr<ba::ip::tcp::socket> client_socket) 
 
         // Parse HTTP request
         HttpRequest request(request_data);
-
         auto [host, port] = request.get_target_host_port();
         std::println("Proxy request: {} {} -> {}:{}", request.method, request.url, host, port);
 
@@ -110,23 +101,23 @@ ba::awaitable<void> session(std::shared_ptr<ba::ip::tcp::socket> client_socket) 
         }
 
         // Forward the request to target server
-        co_await forward_request(client_socket, request);
+        co_await forwardRequest(client_socket, request);
 
     } catch (const std::exception &e) {
-        std::println("Proxy session exception: {}", e.what());
+        std::println(stderr, "Proxy session exception: {}", e.what());
     }
 }
 
 class Server {
 public:
     Server(ba::io_context &io_context, short port)
-        : io_context_(io_context), acceptor_(io_context, ba::ip::tcp::endpoint(ba::ip::tcp::v4(), port)),
-          socket_(io_context) {
-        do_accept();
+        : io_context_(io_context),
+          acceptor_(io_context, ba::ip::tcp::endpoint(ba::ip::make_address("127.0.0.1"), port)), socket_(io_context) {
+        doAccept();
     }
 
 private:
-    void do_accept() {
+    void doAccept() {
         acceptor_.async_accept(socket_, [this](boost::system::error_code ec) {
             {
                 if (!ec) {
@@ -135,11 +126,11 @@ private:
                     auto socket_ptr = std::make_shared<ba::ip::tcp::socket>(std::move(socket_));
                     co_spawn(io_context_, session(std::move(socket_ptr)), boost::asio::detached);
                 } else {
-                    std::println("Accept error: {}", ec.message());
+                    std::println(stderr, "Accept error: {}", ec.message());
                 }
 
                 // Continue accepting new connections
-                do_accept();
+                doAccept();
             }
         });
     }
